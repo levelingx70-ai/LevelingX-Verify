@@ -49,10 +49,11 @@ def load_json(raw, default):
 
 
 async def report_error(interaction: discord.Interaction, error: Exception):
+    """บันทึก error ลง log และแจ้งผู้ใช้ ไม่ให้ปุ่ม/คำสั่งค้างเงียบ"""
     if isinstance(error, app_commands.CheckFailure):
         return
     log.error("Interaction error", exc_info=error)
-    message = "```เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง```"
+    message = "❌ เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง"
     try:
         if interaction.response.is_done():
             await interaction.followup.send(message, ephemeral=True)
@@ -148,6 +149,7 @@ def find_name_claims(names: list[str]) -> list[str]:
 
 
 async def inspect_member_profile(member: discord.Member) -> dict:
+    """Collect the same account/profile checks shown in the reference clip."""
     created_at = member.created_at
     account_age_days = max(0, (datetime.now(timezone.utc) - created_at).days)
 
@@ -258,20 +260,20 @@ def build_verification_embed(
     ]
 
     if not report["banner_check_available"]:
-        lines.append("ℹ️ไม่สามารถอ่านข้อมูล Banner ได้ (ไม่บังคับ)")
+        lines.append("ℹ️ ไม่สามารถอ่านข้อมูล Banner ได้ (ไม่บังคับ)")
     elif report["has_banner"]:
-        lines.append("✅พบ Banner โปรไฟล์")
+        lines.append("✅ พบ Banner โปรไฟล์")
     else:
-        lines.append("ℹ️ไม่พบ Banner โปรไฟล์ (ไม่บังคับ)")
+        lines.append("ℹ️ ไม่พบ Banner โปรไฟล์ (ไม่บังคับ)")
 
     if include_name_check:
         if report["impersonation_matches"]:
             detail = " • ".join(report["impersonation_matches"])
-            lines.append(f"⚠️ตรวจพบชื่อที่ควรตรวจสอบ: {detail}")
+            lines.append(f"⚠️ ตรวจพบชื่อที่ควรตรวจสอบ: {detail}")
         else:
-            lines.append("✅ชื่อผู้ใช้ไม่พบคำที่อ้างสิทธิ์แอดมินหรือเจ้าของ")
+            lines.append("✅ ชื่อผู้ใช้ไม่พบคำที่อ้างสิทธิ์แอดมินหรือเจ้าของ")
     else:
-        lines.append("⏳กำลังตรวจสอบชื่อผู้ใช้กับแอดมินหรือเจ้าของ...")
+        lines.append("⏳ กำลังตรวจสอบชื่อผู้ใช้กับแอดมินหรือเจ้าของ...")
 
     embed.add_field(name="ผลการตรวจสอบบัญชี Discord", value="\n".join(lines), inline=False)
     embed.add_field(
@@ -313,7 +315,7 @@ class ClaimRoleView(SafeView):
         now = time.monotonic()
         if key in self.busy or now - self.last_claim.get(key, float("-inf")) < 10:
             return await interaction.response.send_message(
-                "```กรุณารอสักครู่ก่อนกดอีกครั้ง```", ephemeral=True
+                "⏳ กรุณารอสักครู่ก่อนกดอีกครั้ง", ephemeral=True
             )
         self.busy.add(key)
         try:
@@ -332,7 +334,7 @@ class ClaimRoleView(SafeView):
         role_ids = settings["role_ids"]
         if not role_ids:
             return await interaction.response.send_message(
-                "ยังไม่มีรายการยศที่เปิดให้รับ กรุณาแจ้งผู้ดูแลเซิร์ฟเวอร์", ephemeral=True
+                "ยังไม่มีรายการยศที่เปิดให้รับ กรุณาแจ้งหัวดิส", ephemeral=True
             )
 
         member = interaction.user
@@ -363,7 +365,7 @@ class ClaimRoleView(SafeView):
             )
         except (discord.HTTPException, discord.Forbidden) as exc:
             return await interaction.edit_original_response(
-                content=f"❌ตรวจสอบข้อมูลบัญชีไม่สำเร็จ: {exc}", embed=None
+                content=f"❌ ตรวจสอบข้อมูลบัญชีไม่สำเร็จ: {exc}", embed=None
             )
 
         roles_to_add = []
@@ -386,7 +388,7 @@ class ClaimRoleView(SafeView):
             role_error = "Discord ไม่สามารถเพิ่มยศได้ กรุณาลองใหม่อีกครั้ง"
 
         final_stage = (
-            "⚠️ตรวจสอบเสร็จสิ้น แต่บอทมีปัญหา ไม่สามารถให้ยศได้"
+            "⚠️ ตรวจสอบเสร็จสิ้น แต่สิทธิ์ให้ยศมีปัญหา"
             if role_error else "✅ผ่านการตรวจสอบแล้ว ประกาศผลการยืนยันตัวตนเรียบร้อย"
         )
         final_embed = build_verification_embed(
@@ -644,6 +646,7 @@ class SetupGroup(app_commands.Group):
 
 
 class UsageMeter:
+    """อ่านค่า RAM/CPU ตามลิมิตของคอนเทนเนอร์ ถ้าไม่มีใช้ค่าของเครื่อง"""
 
     def __init__(self):
         self.last = None
@@ -740,4 +743,10 @@ def run_web():
 if __name__ == "__main__":
     import threading
     threading.Thread(target=run_web, daemon=True).start()
-    bot.run(TOKEN, root_logger=True)
+    try:
+        bot.run(TOKEN, root_logger=True)
+    except discord.HTTPException as exc:
+        if exc.status == 429:
+            log.error("Discord rate limit (429): waiting 15 minutes before exit")
+            time.sleep(900)
+        raise
