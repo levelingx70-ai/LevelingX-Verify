@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import discord
 import psutil
@@ -49,7 +49,6 @@ def load_json(raw, default):
 
 
 async def report_error(interaction: discord.Interaction, error: Exception):
-    """บันทึก error ลง log และแจ้งผู้ใช้ ไม่ให้ปุ่ม/คำสั่งค้างเงียบ"""
     if isinstance(error, app_commands.CheckFailure):
         return
     log.error("Interaction error", exc_info=error)
@@ -115,7 +114,7 @@ def build_embed(data: dict) -> discord.Embed:
     embed = discord.Embed(
         title=data.get("title") or None,
         description=data.get("description") or None,
-        color=discord.Color.from_rgb(47, 49, 54),
+        color=discord.Color(0x010101),
     )
     if data.get("image"):
         embed.set_image(url=data["image"])
@@ -148,8 +147,10 @@ def find_name_claims(names: list[str]) -> list[str]:
     return found
 
 
+NEW_ACCOUNT_DAYS = 3
+
+
 async def inspect_member_profile(member: discord.Member) -> dict:
-    """Collect the same account/profile checks shown in the reference clip."""
     created_at = member.created_at
     account_age_days = max(0, (datetime.now(timezone.utc) - created_at).days)
 
@@ -163,9 +164,9 @@ async def inspect_member_profile(member: discord.Member) -> dict:
     username = getattr(user, "name", None) or getattr(member, "name", "")
     global_name = getattr(user, "global_name", None)
     display_name = getattr(member, "display_name", None) or global_name or username
-    profile_complete = bool(username and (global_name or getattr(member, "nick", None)))
+    profile_complete = bool(global_name)
 
-    has_avatar = getattr(user, "avatar", None) is not None
+    has_avatar = bool(getattr(user, "avatar", None) or member.guild_avatar)
     avatar_url = str(user.display_avatar.url) if has_avatar else None
     banner = getattr(user, "banner", None)
     banner_url = str(banner.url) if banner else None
@@ -216,10 +217,19 @@ async def inspect_member_profile(member: discord.Member) -> dict:
     if keyword_matches:
         impersonation_matches.append("พบคำที่อ้างสิทธิ์: " + ", ".join(keyword_matches))
 
+    bot_reasons = []
+    if datetime.now(timezone.utc) - created_at <= timedelta(days=NEW_ACCOUNT_DAYS):
+        bot_reasons.append(f"อายุบัญชีไม่เกิน {NEW_ACCOUNT_DAYS} วัน")
+    if not profile_complete:
+        bot_reasons.append("ไม่มีโปรไฟล์")
+    if not has_avatar:
+        bot_reasons.append("ไม่มีรูปโปรไฟล์")
+
     return {
+        "bot_reasons": bot_reasons,
         "created_at": created_at,
         "account_age_days": account_age_days,
-        "is_bot": bool(member.bot),
+        "is_bot": bool(member.bot or bot_reasons),
         "username": username,
         "display_name": display_name,
         "profile_complete": profile_complete,
@@ -233,71 +243,32 @@ async def inspect_member_profile(member: discord.Member) -> dict:
     }
 
 
-def build_verification_embed(
-    member: discord.Member,
-    report: dict,
-    stage: str,
-    *,
-    complete: bool = False,
-    include_name_check: bool = True,
-    role_names: list[str] | None = None,
-    role_error: str | None = None,
-    missing_roles: list[str] | None = None,
-) -> discord.Embed:
-    has_warning = bool(report["is_bot"] or report["impersonation_matches"])
-    embed = discord.Embed(
-        title="✅ ตรวจสอบตัวตนเสร็จสิ้น" if complete else "🔎 กำลังยืนยันตัวตน",
-        description=stage,
-        color=discord.Color.orange() if has_warning else discord.Color.blurple(),
-        timestamp=datetime.now(timezone.utc),
-    )
+STEP_DELAY = 2.2
 
-    account_status = "เป็นบอท ⚠️" if report["is_bot"] else "ไม่ใช่บอท ✅"
-    lines = [
-        f"{'⚠️' if report['is_bot'] else '✅'} บัญชี: อายุ **{report['account_age_days']:,} วัน** • {account_status}",
-        f"{'✅' if report['profile_complete'] else '⚠️'} ข้อมูลโปรไฟล์ผู้ใช้{'ครบถ้วน' if report['profile_complete'] else 'ไม่ครบถ้วน'}",
-        f"{'✅' if report['has_avatar'] else '⚠️'} {'พบรูปโปรไฟล์ที่ตั้งค่าเองแล้ว' if report['has_avatar'] else 'ไม่พบรูปโปรไฟล์ที่ตั้งค่าเอง'}",
-    ]
 
-    if not report["banner_check_available"]:
-        lines.append("ℹ️ ไม่สามารถอ่านข้อมูล Banner ได้ (ไม่บังคับ)")
-    elif report["has_banner"]:
-        lines.append("✅ พบ Banner โปรไฟล์")
-    else:
-        lines.append("ℹ️ ไม่พบ Banner โปรไฟล์ (ไม่บังคับ)")
-
-    if include_name_check:
-        if report["impersonation_matches"]:
-            detail = " • ".join(report["impersonation_matches"])
-            lines.append(f"⚠️ ตรวจพบชื่อที่ควรตรวจสอบ: {detail}")
-        else:
-            lines.append("✅ ชื่อผู้ใช้ไม่พบคำที่อ้างสิทธิ์แอดมินหรือเจ้าของ")
-    else:
-        lines.append("⏳ กำลังตรวจสอบชื่อผู้ใช้กับแอดมินหรือเจ้าของ...")
-
-    embed.add_field(name="ผลการตรวจสอบบัญชี Discord", value="\n".join(lines), inline=False)
-    embed.add_field(
-        name="ชื่อบัญชี",
-        value=f"ชื่อผู้ใช้: `{report['username'] or 'ไม่พบ'}`\nชื่อที่แสดง: `{report['display_name'] or 'ไม่พบ'}`",
-        inline=False,
-    )
-
-    if member.display_avatar:
-        embed.set_thumbnail(url=member.display_avatar.url)
-    if report["banner_url"]:
-        embed.set_image(url=report["banner_url"])
-
-    if complete:
-        if role_error:
-            embed.add_field(name="สถานะการให้ยศ", value=f"❌ {role_error}", inline=False)
-        else:
-            roles_text = ("\n".join(role_names) if role_names else
-                          ("ไม่มียศที่สามารถเพิ่มได้ในตอนนี้" if missing_roles else "คุณมียศที่เปิดให้รับอยู่แล้ว"))
-            embed.add_field(name="ยศที่ได้รับ", value=roles_text, inline=False)
-        if missing_roles:
-            embed.add_field(name="ยศที่ไม่พบในเซิร์ฟเวอร์", value=", ".join(missing_roles), inline=False)
-    embed.set_footer(text=f"ตรวจสอบบัญชี {member}")
+def step_embed(member: discord.Member, lines: list[str], title: str) -> discord.Embed:
+    embed = discord.Embed(title=title, description="\n".join(lines), color=discord.Color(0x010101))
+    embed.set_thumbnail(url=member.display_avatar.url)
     return embed
+
+
+def check_lines(report: dict) -> list[str]:
+    bot_text = "เป็นบอท" if report["is_bot"] else "ไม่ใช่บอท"
+    if not report["banner_check_available"]:
+        banner = "ℹ️ไม่สามารถอ่านข้อมูล banner ได้ (ไม่บังคับ)"
+    elif report["has_banner"]:
+        banner = "✅พบ banner โปรไฟล์"
+    else:
+        banner = "ℹ️ไม่พบ banner โปรไฟล์ (ไม่บังคับ)"
+    matches = report["impersonation_matches"]
+    return [
+        f"{'⚠️' if report['is_bot'] else '✅'} บัญชี: อายุ {report['account_age_days']:,} วัน • {bot_text}",
+        "✅ข้อมูลโปรไฟล์ผู้ใช้ครบถ้วน" if report["profile_complete"] else "⚠️ ข้อมูลโปรไฟล์ผู้ใช้ไม่ครบถ้วน",
+        "✅พบรูปโปรไฟล์ที่ตั้งค่าเองแล้ว" if report["has_avatar"] else "⚠️ไม่พบรูปโปรไฟล์ที่ตั้งค่าเอง",
+        banner,
+        "⚠️ตรวจพบชื่อที่ควรตรวจสอบ: " + " • ".join(matches) if matches
+        else "✅ชื่อผู้ใช้ไม่พบคำที่อ้างสิทธิ์แอดมินหรือเจ้าของ",
+    ]
 
 
 class ClaimRoleView(SafeView):
@@ -307,7 +278,7 @@ class ClaimRoleView(SafeView):
         self.last_claim = {}
 
     @discord.ui.button(
-        label="รับยศ", style=discord.ButtonStyle.success,
+        label="Verify", style=discord.ButtonStyle.secondary,
         emoji="✅", custom_id="rolebot:claim"
     )
     async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -315,7 +286,7 @@ class ClaimRoleView(SafeView):
         now = time.monotonic()
         if key in self.busy or now - self.last_claim.get(key, float("-inf")) < 10:
             return await interaction.response.send_message(
-                "⏳ กรุณารอสักครู่ก่อนกดอีกครั้ง", ephemeral=True
+                "⏳กรุณารอสักครู่ก่อนกดอีกครั้ง", ephemeral=True
             )
         self.busy.add(key)
         try:
@@ -338,39 +309,34 @@ class ClaimRoleView(SafeView):
             )
 
         member = interaction.user
-        waiting_embed = discord.Embed(
-            title="🔎กำลังยืนยันตัวตน",
-            description="⏳กำลังตรวจสอบบัญชี Discord...",
-            color=discord.Color.blurple(),
+        title = "🔎กำลังยืนยันตัวตน"
+        lines = ["⏳กำลังตรวจสอบบัญชี Discord..."]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.edit_original_response(
+            embed=step_embed(member, lines, title)
         )
-        await interaction.response.send_message(embed=waiting_embed, ephemeral=True)
+
+        async def add_line(line: str, new_title: str = title):
+            await asyncio.sleep(STEP_DELAY)
+            lines.append(line)
+            await interaction.edit_original_response(embed=step_embed(member, lines, new_title))
 
         try:
             report = await inspect_member_profile(member)
-
-            await interaction.edit_original_response(
-                embed=build_verification_embed(
-                    member, report,
-                    "⏳กำลังตรวจสอบชื่อผู้ใช้กับแอดมินหรือเจ้าของ...",
-                    include_name_check=False,
-                )
-            )
-            await asyncio.sleep(0.45)
-            await interaction.edit_original_response(
-                embed=build_verification_embed(
-                    member, report,
-                    "⏳ผ่านการตรวจสอบแล้ว กำลังให้ยศ...",
-                    include_name_check=True,
-                )
-            )
-        except (discord.HTTPException, discord.Forbidden) as exc:
+        except discord.HTTPException as exc:
             return await interaction.edit_original_response(
-                content=f"❌ ตรวจสอบข้อมูลบัญชีไม่สำเร็จ: {exc}", embed=None
+                content=f"❌ตรวจสอบข้อมูลบัญชีไม่สำเร็จ: {exc}", embed=None
             )
+
+        for line in check_lines(report):
+            await add_line(line)
+        blocked = report["is_bot"]
+        if not blocked:
+            await add_line("⏳ผ่านการตรวจสอบแล้ว กำลังให้ยศ...")
 
         roles_to_add = []
         missing = []
-        for role_id in role_ids:
+        for role_id in [] if blocked else role_ids:
             role = interaction.guild.get_role(int(role_id))
             if role is None:
                 missing.append(str(role_id))
@@ -379,36 +345,23 @@ class ClaimRoleView(SafeView):
 
         role_names = [role.mention for role in roles_to_add]
         role_error = None
+        if blocked:
+            reasons = ", ".join(report["bot_reasons"]) or "บัญชีบอท"
+            role_error = f"ไม่ผ่านการตรวจสอบ: {reasons}"
         try:
             if roles_to_add:
                 await member.add_roles(*roles_to_add, reason="Member self-role claim")
         except discord.Forbidden:
             role_error = "บอทไม่มีสิทธิ์เพิ่มยศ กรุณาตรวจสอบ Manage Roles และลำดับ Role"
         except discord.HTTPException:
-            role_error = "Discord ไม่สามารถเพิ่มยศได้ กรุณาลองใหม่อีกครั้ง"
-
-        final_stage = (
-            "⚠️ ตรวจสอบเสร็จสิ้น แต่สิทธิ์ให้ยศมีปัญหา"
-            if role_error else "✅ผ่านการตรวจสอบแล้ว ประกาศผลการยืนยันตัวตนเรียบร้อย"
-        )
-        final_embed = build_verification_embed(
-            member,
-            report,
-            final_stage,
-            complete=True,
-            include_name_check=True,
-            role_names=role_names,
-            role_error=role_error,
-            missing_roles=missing,
-        )
-        await interaction.edit_original_response(content=None, embed=final_embed)
+            role_error = "ไม่สามารถเพิ่มยศได้ กรุณาลองใหม่อีกครั้ง"
 
         log_id = settings["log_channel_id"]
         log_channel = interaction.guild.get_channel(log_id) if log_id else None
         if isinstance(log_channel, discord.TextChannel):
             log_embed = discord.Embed(
-                title="✅สมาชิกดำเนินการยืนยันตัวตน",
-                color=discord.Color.orange() if report["impersonation_matches"] else discord.Color.green(),
+                title="❌ สมาชิกยืนยันตัวตนไม่ผ่าน" if blocked else "✅สมาชิกดำเนินการยืนยันตัวตน",
+                color=discord.Color.red() if blocked else discord.Color.orange() if report["impersonation_matches"] else discord.Color.green(),
                 timestamp=datetime.now(timezone.utc),
             )
             log_embed.add_field(name="สมาชิก", value=f"{member.mention} (`{member.id}`)", inline=False)
@@ -432,10 +385,24 @@ class ClaimRoleView(SafeView):
                 inline=False
             )
             log_embed.add_field(name="สถานะ", value=role_error or "ดำเนินการเสร็จสิ้น", inline=False)
+            await add_line("📢กำลังส่งประกาศยืนยันตัวตน...")
             try:
                 await log_channel.send(embed=log_embed)
+                await add_line("✅ส่งประกาศเรียบร้อยแล้ว")
             except discord.HTTPException:
-                pass
+                await add_line("⚠️ส่งประกาศไม่สำเร็จ")
+
+        if missing:
+            await add_line("⚠️ยศที่ไม่พบในเซิร์ฟเวอร์: " + ", ".join(missing))
+        if blocked:
+            await add_line(f"❌ {role_error}", "❌ยืนยันตัวตนไม่สำเร็จ")
+        elif role_error:
+            await add_line(f"❌ {role_error}", "⚠️ตรวจสอบเสร็จสิ้น แต่การให้ยศมีปัญหา")
+        elif missing and not roles_to_add:
+            await add_line("⚠️ไม่มียศที่สามารถเพิ่มได้ในตอนนี้", "⚠️ตรวจสอบเสร็จสิ้น แต่การให้ยศมีปัญหา")
+        else:
+            done = "✅ได้รับยศสมาชิกเรียบร้อยแล้ว" if roles_to_add else "✅ คุณมียศที่เปิดให้รับอยู่แล้ว"
+            await add_line(done, "✅ยืนยันตัวตนสำเร็จ")
 
 
 class EmbedModal(discord.ui.Modal, title="ตั้งค่า Embed รับยศ"):
